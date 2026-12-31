@@ -4,6 +4,11 @@ Every SNAG change ships as a new version: a new commit on top of the last,
 a matching `vX.Y.Z` tag and GitHub Release, in order. Previous versions are
 never rewritten or force-pushed — their code stays intact under their tag.
 
+## v1.0.1 — 2027-01-01
+
+- Buy Me a Coffee support link in the footer (buymeacoffee.com/vldcxm)
+- No design or functionality changes
+
 ## v1.0.0 — 2027-01-01
 
 First public release on GitHub.
