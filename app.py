@@ -17,6 +17,8 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+VERSION = "1.0.0"
+
 ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "static"
 MAX_DOWNLOAD_BYTES = 500 * 1024 * 1024
@@ -589,7 +591,7 @@ def resolve_download(url, option_id):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "SharePickSave/0.1"
+    server_version = f"SNAG/{VERSION}"
 
     def log_message(self, fmt, *args):
         sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
@@ -694,7 +696,7 @@ class Handler(BaseHTTPRequestHandler):
                 yt_version = yt_dlp.version.__version__
             except Exception:
                 yt_version = None
-            return self._json({"ok": True, "yt_dlp": yt_version,
+            return self._json({"ok": True, "version": VERSION, "yt_dlp": yt_version,
                                "ffmpeg": bool(shutil.which("ffmpeg")),
                                "platforms": [v[0] for v in PLATFORMS.values() if v[0]]})
         return self._json({"error": "Not found"}, 404)
