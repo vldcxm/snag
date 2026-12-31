@@ -151,21 +151,28 @@ let currentUrl = '';
 
 $('shortcutUrl').textContent = location.origin + '/?url=[URL Encoded]';
 
+const PLATFORM_HOSTS = [
+  ['instagram', ['instagram.com','instagr.am']],
+  ['x', ['x.com','twitter.com','t.co']],
+  ['youtube', ['youtube.com','youtu.be','youtube-nocookie.com']],
+  ['tiktok', ['tiktok.com']],
+  ['pinterest', ['pin.it']],
+  ['reddit', ['reddit.com','redd.it']],
+  ['threads', ['threads.net','threads.com']],
+  ['facebook', ['facebook.com','fb.watch','fb.com']],
+];
+function platformOf(url){
+  let host = '';
+  try{ host = new URL(url).hostname.toLowerCase(); }catch(e){ return ''; }
+  for(const [name, domains] of PLATFORM_HOSTS){
+    if(domains.some(d => host === d || host.endsWith('.' + d))) return name;
+  }
+  if(/(^|\.)pinterest\.[a-z.]+$/.test(host)) return 'pinterest';
+  return '';
+}
 function extractUrl(text){
   const m = String(text || '').match(/https?:\/\/[^\s<>"']+/g) || [];
-  return (m.map(u => u.replace(/[).,!?;:}\]'"]+$/,''))
-    .find(u => /(instagram\.com|instagr\.am|x\.com|twitter\.com|youtube\.com|youtu\.be|tiktok\.com|(?:^|\/\/|\.)pinterest\.[a-z.]+|pin\.it|reddit\.com|redd\.it|threads\.(net|com)|facebook\.com|fb\.watch)/i.test(u)) || '');
-}
-function platformOf(url){
-  if(/instagram\.com|instagr\.am/i.test(url)) return 'instagram';
-  if(/(^|\.)x\.com|twitter\.com/i.test(url)) return 'x';
-  if(/youtube\.com|youtu\.be/i.test(url)) return 'youtube';
-  if(/tiktok\.com/i.test(url)) return 'tiktok';
-  if(/pinterest\.[a-z.]+|pin\.it/i.test(url)) return 'pinterest';
-  if(/reddit\.com|redd\.it/i.test(url)) return 'reddit';
-  if(/threads\.(net|com)/i.test(url)) return 'threads';
-  if(/facebook\.com|fb\.watch/i.test(url)) return 'facebook';
-  return '';
+  return (m.map(u => u.replace(/[).,!?;:}\]'"]+$/,'')).find(u => platformOf(u)) || '');
 }
 function paintChips(){
   const p = platformOf(linkBox.value);
@@ -175,7 +182,7 @@ function setStatus(msg, err){ statusEl.textContent = msg || ''; statusEl.classNa
 
 async function inspect(){
   const url = extractUrl(linkBox.value);
-  if(!url){ setStatus("That link isn't supported. Share a post link from Instagram, X, YouTube or TikTok.", true); return; }
+  if(!url){ setStatus("That link isn't supported. Share a post link from Instagram, X, YouTube, TikTok, Pinterest, Reddit, Threads or Facebook.", true); return; }
   for(const k in prepared) delete prepared[k];
   currentUrl = url; linkBox.value = url; paintChips();
   $('inspect').disabled = true; setStatus('Reading the post…');
@@ -216,6 +223,7 @@ function render(data){
   $('result').scrollIntoView({behavior:'smooth', block:'nearest'});
 }
 
+// Keep in sync with MIME_TYPES in app.py.
 const MIME = {jpg:'image/jpeg', jpeg:'image/jpeg', png:'image/png', webp:'image/webp',
   avif:'image/avif', gif:'image/gif', mp4:'video/mp4', mov:'video/quicktime',
   webm:'video/webm', mp3:'audio/mpeg', m4a:'audio/mp4', aac:'audio/aac',
@@ -248,10 +256,13 @@ async function fetchChunked(d, opt){
     if(total && start >= total) break;
     if(buf.byteLength < 4000000 && !total) break;
   }
+  if(total && start < total) throw new Error('Download stopped halfway. Tap again to retry.');
   return new Blob(parts, {type: d.mime || MIME[opt.ext] || 'application/octet-stream'});
 }
 
+let downloading = false;
 async function download(opt, btn){
+  if(downloading && !prepared[opt.id]){ setStatus('One download at a time — let this one finish.'); return; }
   const wantsPhotos = isIOS && ['image', 'video', 'gif'].includes(opt.kind) &&
     navigator.canShare;
   // Second tap: file is ready, open the share sheet inside this tap so
@@ -269,6 +280,7 @@ async function download(opt, btn){
     }
     return;
   }
+  downloading = true;
   btn.disabled = true; setStatus('Preparing ' + opt.label + '…');
   try{
     const res = await fetch('/api/download', {method:'POST', headers:{'Content-Type':'application/json'},
@@ -309,7 +321,8 @@ async function download(opt, btn){
     // Some CDNs label MP4s as video/mpeg, and browsers then save ".mpeg"
     // files. Re-wrap with the correct type and extension before saving.
     blob = new Blob([blob], {type: MIME[opt.ext] || blob.type || 'application/octet-stream'});
-    if(!name.toLowerCase().endsWith('.' + opt.ext)) name = name.replace(/\.[^.]+$/, '') + '.' + opt.ext;
+    if(/\.(mpeg|mpg)$/i.test(name)) name = name.replace(/\.[^.]+$/, '') + '.' + opt.ext;
+    else if(!/\.[a-z0-9]+$/i.test(name)) name = name + '.' + opt.ext;
     if(wantsPhotos){
       const file = new File([blob], name,
         {type: MIME[opt.ext] || blob.type || 'application/octet-stream'});
@@ -323,7 +336,7 @@ async function download(opt, btn){
     saveBlob(blob, name);
     setStatus(isIOS ? 'Saved to Files → Downloads: ' + name : 'Saved ' + name);
   }catch(e){ setStatus(e.message, true); }
-  finally{ btn.disabled = false; }
+  finally{ btn.disabled = false; downloading = false; }
 }
 
 $('inspect').onclick = inspect;

@@ -17,7 +17,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 
 ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "static"
@@ -40,6 +40,9 @@ def rate_limited(ip, bucket, limit, window=600):
         hits = [t for t in _RATE.get((ip, bucket), []) if now - t < window]
         hits.append(now)
         _RATE[(ip, bucket)] = hits
+        if len(_RATE) > 5000:  # prune expired buckets, keep memory bounded
+            for k in [k for k, v in _RATE.items() if not v or now - v[-1] >= window]:
+                del _RATE[k]
         return len(hits) > limit
 
 PLATFORMS = {
@@ -66,6 +69,7 @@ PLATFORMS = {
 }
 IMAGE_EXTS = {"jpg", "jpeg", "png", "webp", "avif"}
 AUDIO_EXTS = {"mp3", "m4a", "aac", "ogg", "opus", "wav", "flac"}
+# Keep in sync with the MIME map in static/index.html.
 MIME_TYPES = {
     "jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png",
     "webp": "image/webp", "avif": "image/avif", "gif": "image/gif",
@@ -108,19 +112,20 @@ def extract_supported_url(text):
 def friendly_error(raw):
     """Plain-language reason for an extractor failure; never dump raw errors."""
     text = (raw or "").lower()
-    if any(s in text for s in ("not a bot", "confirm you", "captcha", "unusual traffic")):
+    if any(s in text for s in ("not a bot", "confirm you are not", "captcha", "unusual traffic")):
         return "The platform is blocking the server right now. Wait a few minutes and try the same link again."
+    if any(s in text for s in ("confirm your age", "age-restricted", "age restricted",
+                               "inappropriate for some users")):
+        return "This post is age-restricted, so it can't be fetched without an account."
+    if any(s in text for s in ("copyright", "not available in your country",
+                               "blocked in your country", "geo")):
+        return "This media is blocked in the server's region or by copyright, so it can't be fetched."
     if any(s in text for s in ("private", "login", "log in", "sign in",
                                "members only", "join this channel", "close friends")):
         return "This post is private or login-only, so it can't be downloaded. Only public posts work."
     if any(s in text for s in ("404", "not found", "removed", "deleted",
                                "does not exist", "no longer available", "unavailable")):
         return "This post looks deleted or removed — the link doesn't lead to media anymore."
-    if any(s in text for s in ("age", "confirm your age", "inappropriate for some users")):
-        return "This post is age-restricted, so it can't be fetched without an account."
-    if any(s in text for s in ("geo", "not available in your country", "blocked in your country",
-                               "copyright", "blocked it")):
-        return "This media is blocked in the server's region or by copyright, so it can't be fetched."
     if "live" in text and ("upcoming" in text or "not started" in text or "premiere" in text):
         return "That stream hasn't started yet. Try again after it airs."
     if any(s in text for s in ("429", "rate", "too many requests", "403", "forbidden", "blocked")):
@@ -218,13 +223,19 @@ def build_options(info, platform):
             heights = sorted({f["height"] for f in video_fmts if f.get("height")}, reverse=True)
             progressive = [f for f in video_fmts if _is_audio(f) and f.get("url")]
             best_prog = max(progressive, key=lambda f: f.get("height") or 0, default=None)
+            max_h = max(heights) if heights else None
             options.append(_option("video", prefix + "Best quality MP4", "mp4", "yt", idx,
                                    format_id="bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b",
-                                   direct_url=(best_prog or {}).get("url")))
+                                   # Only shortcut to the CDN when it truly is
+                                   # the best quality — never silently drop.
+                                   direct_url=(best_prog or {}).get("url")
+                                   if best_prog and best_prog.get("height") == max_h else None,
+                                   _approx_size=(best_prog or {}).get("filesize")
+                                   or (best_prog or {}).get("filesize_approx")))
             for h in heights[:6]:
                 approx = max((f.get("filesize") or f.get("filesize_approx") or 0)
                              for f in video_fmts if f.get("height") == h)
-                prog = max((f for f in progressive if (f.get("height") or 0) <= h),
+                prog = max((f for f in progressive if (f.get("height") or 0) == h),
                            key=lambda f: f.get("height") or 0, default=None)
                 label = prefix + f"{h}p MP4" + (f" · ~{human_size(approx)}" if approx else "")
                 options.append(_option(
@@ -320,14 +331,8 @@ def _gallery_dl_media(url):
     return found
 
 
-def _pin_page_image(url):
-    """Photo-pin fallback: read the pin page's own image tags.
-
-    yt-dlp only handles video pins and gallery-dl sometimes gets blocked,
-    so for photo pins pull the original image URL from the page HTML
-    (embedded JSON "orig" entry first, then og:image, upgraded to the
-    /originals/ copy when the tag only carries a resized one).
-    """
+def _fetch_page(url):
+    """Fetch a post page's HTML for the og-tag fallbacks (shared helper)."""
     req = urllib.request.Request(url, headers={
         "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
                       "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 "
@@ -340,10 +345,22 @@ def _pin_page_image(url):
         ctx = ssl._create_unverified_context()
     try:
         with urllib.request.urlopen(req, timeout=25, context=ctx) as resp:
-            html = resp.read(3_000_000).decode("utf-8", "ignore")
+            return resp.read(3_000_000).decode("utf-8", "ignore").replace("\\/", "/")
     except Exception:
+        return ""
+
+
+def _pin_page_image(url):
+    """Photo-pin fallback: read the pin page's own image tags.
+
+    yt-dlp only handles video pins and gallery-dl sometimes gets blocked,
+    so for photo pins pull the original image URL from the page HTML
+    (embedded JSON "orig" entry first, then og:image, upgraded to the
+    /originals/ copy when the tag only carries a resized one).
+    """
+    html = _fetch_page(url)
+    if not html:
         return []
-    html = html.replace("\\/", "/")
     candidates = re.findall(
         r'"orig"\s*:\s*\{[^}]*?"url"\s*:\s*"(https://i\.pinimg\.com/[^"]+)"', html)
     candidates += re.findall(
@@ -363,22 +380,9 @@ def _pin_page_image(url):
 def _og_page_media(url):
     """Fallback for silent platforms whose extractors need login: the post
     page's own og:video / og:image tags."""
-    req = urllib.request.Request(url, headers={
-        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
-                      "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 "
-                      "Mobile/15E148 Safari/604.1",
-        "Accept-Language": "en-US,en;q=0.9",
-    })
-    ctx = None
-    if os.environ.get("SNAG_NO_CHECK_CERTIFICATES") == "1":
-        import ssl
-        ctx = ssl._create_unverified_context()
-    try:
-        with urllib.request.urlopen(req, timeout=25, context=ctx) as resp:
-            html = resp.read(3_000_000).decode("utf-8", "ignore")
-    except Exception:
-        return []
-    html = html.replace("\\/", "/").replace("&amp;", "&")
+    html = _fetch_page(url)
+    if not html:
+        return [].replace("&amp;", "&")
     for prop, exts in (("og:video", {"mp4", "mov", "webm"}),
                        ("og:image", IMAGE_EXTS | {"gif"})):
         found = re.findall(
@@ -406,7 +410,7 @@ def inspect_url(url):
         if hit and time.time() - hit[0] < _INSPECT_CACHE_TTL:
             return hit[1]
     if not url:
-        raise ValueError("That link isn't supported. Share a post link from Instagram, X, YouTube or TikTok.")
+        raise ValueError("That link isn't supported. Share a post link from Instagram, X, YouTube, TikTok, Pinterest, Reddit, Threads or Facebook.")
     info, yt_error = None, None
     try:
         import yt_dlp
@@ -453,8 +457,8 @@ def inspect_url(url):
         "options": public_options,
     }
     result = (payload, options, info)
-    if len(_INSPECT_CACHE) > 200:
-        _INSPECT_CACHE.clear()
+    while len(_INSPECT_CACHE) > 200:
+        _INSPECT_CACHE.pop(next(iter(_INSPECT_CACHE)))
     _INSPECT_CACHE[url] = (time.time(), result)
     return result
 
@@ -473,6 +477,8 @@ def prepare_download(url, option_id, payload=None, option=None):
         raise ValueError("That format is no longer available. Share the link again and retry.")
     tmpdir = tempfile.mkdtemp(prefix="sharepick-")
     base = _safe_name(payload["title"])
+    if (payload.get("item_count") or 1) > 1:
+        base = f"{base}-{option['_item_index'] + 1}"
     try:
         if option["action"] in ("direct", "jpg_convert"):
             req = urllib.request.Request(option["direct_url"], headers={"User-Agent": USER_AGENT})
@@ -527,7 +533,19 @@ def prepare_download(url, option_id, payload=None, option=None):
         files = [p for p in Path(tmpdir).iterdir() if p.is_file()]
         if not files:
             raise ValueError("Download finished but no file was produced. Try another format.")
-        src = max(files, key=lambda p: p.stat().st_size)
+        if option["action"] == "subtitle":
+            srt = [p for p in files if p.suffix.lower() == ".srt"]
+            if not srt:  # convert whatever caption file arrived to real SRT
+                other = max(files, key=lambda p: p.stat().st_size)
+                conv = Path(tmpdir) / "subs.srt"
+                proc = subprocess.run(["ffmpeg", "-y", "-i", str(other), str(conv)],
+                                      capture_output=True, text=True, timeout=60)
+                if proc.returncode != 0 or not conv.exists():
+                    raise ValueError("Could not make subtitles for that video.")
+                srt = [conv]
+            src = srt[0]
+        else:
+            src = max(files, key=lambda p: p.stat().st_size)
         if option["action"] == "gif_convert":
             gif = Path(tmpdir) / f"{base}.gif"
             # Bounded for the free plan: short clip, capped size/fps, and a
@@ -572,7 +590,10 @@ def resolve_download(url, option_id):
     option = next((o for o in options if o["id"] == option_id), None)
     if not option:
         raise ValueError("That format is no longer available. Share the link again and retry.")
-    filename = f"{_safe_name(payload['title'])}.{option['ext']}"
+    _base = _safe_name(payload["title"])
+    if (payload.get("item_count") or 1) > 1:
+        _base = f"{_base}-{option['_item_index'] + 1}"
+    filename = f"{_base}.{option['ext']}"
     approx = option.get("_approx_size")
     if option.get("direct_url") and approx and approx > RESPONSE_LIMIT_BYTES:
         kind = "chunked" if _chunkable(option["direct_url"]) else "direct"
@@ -636,6 +657,8 @@ class Handler(BaseHTTPRequestHandler):
         m = re.match(r"bytes=(\d+)-(\d*)", range_hdr)
         start = int(m.group(1)) if m else 0
         end = int(m.group(2)) if m and m.group(2) else start + 3_999_999
+        if end < start:
+            return self._json({"error": "Bad range."}, 400)
         end = min(end, start + 3_999_999)
         req = urllib.request.Request(target, headers={
             "User-Agent": USER_AGENT, "Range": f"bytes={start}-{end}"})
@@ -664,6 +687,8 @@ class Handler(BaseHTTPRequestHandler):
                 ctype = resp.headers.get("Content-Type") or "application/octet-stream"
         except Exception as exc:
             return self._json({"error": friendly_error(str(exc))}, 502)
+        if total and start >= total:
+            return self._json({"error": "That part is beyond the file."}, 416)
         self.send_response(206 if total else 200)
         self.send_header("Content-Type", ctype)
         self.send_header("Accept-Ranges", "bytes")

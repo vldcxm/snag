@@ -4,6 +4,20 @@ Every SNAG change ships as a new version: a new commit on top of the last,
 a matching `vX.Y.Z` tag and GitHub Release, in order. Previous versions are
 never rewritten or force-pushed — their code stays intact under their tag.
 
+## v1.0.3 — 2027-01-01
+
+Full code audit fixes (design unchanged):
+- Large-file downloads no longer silently drop to a lower quality
+- File extension stays honest (only the .mpeg mislabel is corrected)
+- Chunk proxy validates ranges; incomplete downloads now error instead
+  of saving a truncated file
+- Correct plain-language errors (copyright/age no longer misreported)
+- Subtitles always deliver a real .srt
+- Platform detection anchored to real hostnames (t.co/fb.com added)
+- Carousel items get distinct filenames; one download at a time
+- Bounded rate-limit/cache memory; service worker caches only good pages
+- Pinned yt-dlp/gallery-dl versions
+
 ## v1.0.2 — 2027-01-01
 
 - Fix downloads saving as ".mpeg": files are re-wrapped with the correct
