@@ -306,6 +306,10 @@ async function download(opt, btn){
       name = decodeURIComponent((res.headers.get('Content-Disposition') || '')
         .split("filename*=UTF-8''")[1] || ('media.' + opt.ext));
     }
+    // Some CDNs label MP4s as video/mpeg, and browsers then save ".mpeg"
+    // files. Re-wrap with the correct type and extension before saving.
+    blob = new Blob([blob], {type: MIME[opt.ext] || blob.type || 'application/octet-stream'});
+    if(!name.toLowerCase().endsWith('.' + opt.ext)) name = name.replace(/\.[^.]+$/, '') + '.' + opt.ext;
     if(wantsPhotos){
       const file = new File([blob], name,
         {type: MIME[opt.ext] || blob.type || 'application/octet-stream'});

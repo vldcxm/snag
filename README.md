@@ -6,7 +6,7 @@ Download media from social links in the exact format you choose — image stays
 image, GIF stays GIF, video stays video, audio stays audio, plus audio
 extracted from any video.
 
-**Live:** https://snag-downloader.vercel.app · **Version:** v1.0.1
+**Live:** https://snag-downloader.vercel.app · **Version:** v1.0.2
 ([releases](https://github.com/vldcxm/snag/releases) ·
 [changelog](CHANGELOG.md))
 
