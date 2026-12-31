@@ -17,11 +17,11 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "1.0.3"
+VERSION = "1.0.4"
 
 ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "static"
-MAX_DOWNLOAD_BYTES = 500 * 1024 * 1024
+MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024 * 1024  # no practical cap
 # Vercel Functions cap response bodies at 4.5 MB; larger files fall back to a
 # direct source-CDN link instead of a broken/truncated download.
 RESPONSE_LIMIT_BYTES = int(float(os.environ.get(
@@ -221,11 +221,12 @@ def build_options(info, platform):
 
         if video_fmts:
             heights = sorted({f["height"] for f in video_fmts if f.get("height")}, reverse=True)
-            progressive = [f for f in video_fmts if _is_audio(f) and f.get("url")]
+            progressive = [f for f in video_fmts if _is_audio(f) and f.get("url")
+                           and str(f.get("vcodec") or "").startswith("avc1")]
             best_prog = max(progressive, key=lambda f: f.get("height") or 0, default=None)
             max_h = max(heights) if heights else None
             options.append(_option("video", prefix + "Best quality MP4", "mp4", "yt", idx,
-                                   format_id="bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b",
+                                   format_id="bv*[vcodec^=avc1]+ba[ext=m4a]/bv*[vcodec^=avc1]+ba/bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b",
                                    # Only shortcut to the CDN when it truly is
                                    # the best quality — never silently drop.
                                    direct_url=(best_prog or {}).get("url")
@@ -240,7 +241,7 @@ def build_options(info, platform):
                 label = prefix + f"{h}p MP4" + (f" · ~{human_size(approx)}" if approx else "")
                 options.append(_option(
                     "video", label, "mp4", "yt", idx,
-                    format_id=f"bv*[height<={h}][ext=mp4]+ba[ext=m4a]/bv*[height<={h}]+ba/b[height<={h}]",
+                    format_id=f"bv*[height<={h}][vcodec^=avc1]+ba[ext=m4a]/bv*[height<={h}][vcodec^=avc1]+ba/bv*[height<={h}][ext=mp4]+ba[ext=m4a]/bv*[height<={h}]+ba/b[height<={h}]",
                     direct_url=(prog or {}).get("url"), _approx_size=approx or None))
 
         # Direct image media (photo posts / carousel items).
@@ -485,7 +486,7 @@ def prepare_download(url, option_id, payload=None, option=None):
             with urllib.request.urlopen(req, timeout=60) as resp:
                 data = resp.read(MAX_DOWNLOAD_BYTES + 1)
             if len(data) > MAX_DOWNLOAD_BYTES:
-                raise ValueError("That file is over the 500 MB limit.")
+                raise ValueError("That file is too large to fetch.")
             if option["action"] == "jpg_convert":
                 src = Path(tmpdir) / "source.img"
                 src.write_bytes(data)
@@ -507,7 +508,6 @@ def prepare_download(url, option_id, payload=None, option=None):
             "outtmpl": str(Path(tmpdir) / "media.%(ext)s"),
             "format": option.get("format_id") or "best",
             "playlist_items": str(option["_item_index"] + 1),
-            "max_filesize": MAX_DOWNLOAD_BYTES,
         })
         if option["action"] == "subtitle":
             opts.update({
@@ -562,6 +562,28 @@ def prepare_download(url, option_id, payload=None, option=None):
                     return gif, gif.name, tmpdir
             raise ValueError("That clip makes a GIF too large to send here. "
                              "Try the MP4 option instead.")
+        if option["kind"] == "video":
+            final = Path(tmpdir) / f"{base}.mp4"
+            probe = subprocess.run(
+                ["ffprobe", "-v", "error", "-select_streams", "v:0",
+                 "-show_entries", "stream=codec_name,pix_fmt",
+                 "-of", "csv=p=0", str(src)],
+                capture_output=True, text=True, timeout=60)
+            codec = probe.stdout.strip()
+            if codec.startswith("h264") and "yuv420p" in codec:
+                cmd = ["ffmpeg", "-y", "-i", str(src), "-c", "copy",
+                       "-movflags", "+faststart", str(final)]
+            else:
+                # VP9/HEVC/etc. in an MP4 breaks After Effects, WhatsApp
+                # and iOS Photos — recode to H.264/AAC.
+                cmd = ["ffmpeg", "-y", "-i", str(src),
+                       "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast",
+                       "-crf", "20", "-c:a", "aac", "-movflags", "+faststart",
+                       str(final)]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
+            if proc.returncode != 0 or not final.exists():
+                raise ValueError("Could not convert that video to a compatible MP4.")
+            return final, final.name, tmpdir
         final = Path(tmpdir) / f"{base}.{src.suffix.lstrip('.')}"
         src.rename(final)
         return final, final.name, tmpdir

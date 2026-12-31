@@ -4,6 +4,12 @@ Every SNAG change ships as a new version: a new commit on top of the last,
 a matching `vX.Y.Z` tag and GitHub Release, in order. Previous versions are
 never rewritten or force-pushed — their code stays intact under their tag.
 
+## v1.0.4 — 2027-01-01
+
+- Videos are always H.264/AAC MP4 (faststart): VP9-in-MP4 files broke
+  After Effects, WhatsApp sending and iOS Photos saving
+- Removed the download size cap
+
 ## v1.0.3 — 2027-01-01
 
 Full code audit fixes (design unchanged):
